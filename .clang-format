@@ -1,0 +1,32 @@
+# Code style for ps3waves. Reproduces the hand style already used across src/:
+# Allman braces, 4-space indent, 120-column limit, pointer binds to the name,
+# and aligned consecutive declarations/assignments.
+---
+Language: Cpp
+BasedOnStyle: LLVM
+AccessModifierOffset: -2
+AlignAfterOpenBracket: Align
+AlignConsecutiveAssignments: true
+AlignConsecutiveDeclarations: true
+AlignTrailingComments: true
+AllowShortBlocksOnASingleLine: Empty
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: false
+AllowShortLoopsOnASingleLine: false
+BreakBeforeBraces: Allman
+ColumnLimit: 120
+MaxEmptyLinesToKeep: 2
+SeparateDefinitionBlocks: Always
+EmptyLineAfterAccessModifier: Leave
+KeepEmptyLinesAtTheStartOfBlocks: false
+DerivePointerAlignment: false
+FixNamespaceComments: true
+IndentWidth: 4
+NamespaceIndentation: None
+PointerAlignment: Right
+ReflowComments: false
+SortIncludes: false
+SpaceAfterCStyleCast: false
+TabWidth: 4
+UseTab: Never

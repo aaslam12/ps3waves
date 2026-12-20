@@ -1,0 +1,16 @@
+# build output
+ps3waves
+ps3_waves*
+*.o
+# generated wayland protocol glue (wayland-scanner, see Makefile)
+gen/
+# screenshots
+*.ppm
+# scratch output of the tools/*.sh checks
+tools/.*
+__pycache__/
+# local reverse-engineering workspace: decrypted firmware, disassembly, captures analysis (never commit: Sony data)
+.work/
+# PS3 firmware resource file (Sony data, supplied by the user; never commit)
+firmware/
+*.qrc

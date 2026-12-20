@@ -1,0 +1,78 @@
+# ps3waves config file.
+#
+# Copy to ~/.config/ps3waves/config (or pass --config FILE). Every option is also a command-line
+# flag; the flag wins over the file, the file wins over the built-in defaults. The wallpaper
+# re-reads this file while running, so most edits take effect within half a second. Lines starting
+# with '#' are comments; blank lines are ignored. Write flags without the leading dashes and with
+# '-' as '_' (e.g. --colour-skip becomes colour_skip).
+#
+# With this file in place, the wallpaper autostart line can be just:  ps3waves --wallpaper
+
+# --- firmware resource ---
+# The PS3 firmware's lines.qrc (RPCS3: dev_flash/vsh/resource/qgl/lines.qrc). Without it, ps3waves
+# falls back to rough built-in approximations. Default lookup if this is unset:
+#   ~/.local/share/ps3waves/lines.qrc, then firmware/lines.qrc next to the executable.
+#qrc = /home/you/.local/share/ps3waves/lines.qrc
+
+# --- appearance ---
+# Theme colour: original | daily | daily-flat | 1-12.
+#   original    follow the real month (the window default)
+#   daily       a different PS3 palette each day, blending to tomorrow's across the day (wallpaper default)
+#   daily-flat  today's palette only, no blend
+#   1-12        a fixed month's palette
+#colour = daily
+# Month palettes to leave out of "daily" (comma-separated, or "none").
+#colour_skip = 10,11
+# Fixed blend toward the next palette instead of following the clock: 0..1, or a time of day HH:MM.
+#colour_blend = 0.5
+# Firmware particle sim (1) or the old point approximation (0).
+#sparkles = 1
+# Anti-aliasing of the wave layer: msaa samples (0 = off), ssaa supersample factor (1 = off).
+#msaa = 4
+#ssaa = 1
+
+# --- wallpaper pacing ---
+# Cap frames per second (0 = the monitors' refresh rate).
+#fps = 60
+# 1: each monitor at its own rate. Default (0): all monitors in lock step at the slowest's rate.
+#own_rate = 0
+# Continue the wave this many sheet lengths past its ends (for wide multi-monitor desktops).
+#extend = 0.6
+
+# --- start-up intro ---
+# PS3 cold-boot intro (1 on, 0 off).
+#boot = 1
+# Show the start-up sparkles from the first frame (the PS3 shows them from about 6 s in).
+#early_sparkles = 0
+#boot_vel = 5.5
+#boot_hold = 1.6
+#boot_handover = 6.0
+
+# --- clock override (default: real time) ---
+#month = 7
+#day = 15
+#hour = 13.5
+
+# --- multi-monitor layout (wallpaper) ---
+# fit_ribbon = 1  : the ribbon spans every panel at full strength (faded ends off screen).
+# fit_ribbon = 0  : the largest panel shows exactly the PS3 picture.
+#fit_ribbon = 1
+# Wave size; >1 is bigger.
+#zoom = 1.0
+# Set the wave's design-frame height in mm directly (>0 overrides the derived value).
+#frame_height_mm = 0
+# Slide the wave over the monitors (+x right, +y down), in mm.
+#shift_mm = 0 0
+# Correct a monitor's reported physical size, place it exactly, or nudge it by a bezel gap (mm).
+#output DP-1 size_mm = 600 340
+#output DP-1 pos_mm = 530 0
+#output DP-1 offset_mm = 12 0
+
+# --- accuracy toggles (1 = current decoded behaviour; 0 restores the earlier look) ---
+#lat_shift = 0.048
+#add_off = 1
+#spark_emit = 1
+#bend_x = 1
+#shape = 1
+#shading = 1
+#tone = 1

@@ -1,0 +1,43 @@
+ps3waves
+========
+
+ps3waves is a from-scratch recreation of the look of the PlayStation 3 XMB
+(XrossMediaBar) wave background. It is licensed under the GNU General Public
+License version 3.0 (see the LICENSE file).
+
+Not affiliated with Sony
+------------------------
+
+This project is an independent work. It is not affiliated with, endorsed by, or
+sponsored by Sony Interactive Entertainment Inc., Sony Group Corporation, or any
+of their affiliates. "PlayStation", "PS3" and "XrossMediaBar" are trademarks of
+their respective owners; they are used here only to describe what this program
+imitates.
+
+No Sony code or data in this repository
+---------------------------------------
+
+This repository contains no PlayStation 3 firmware, no code extracted or
+decompiled from Sony software, and no Sony art assets. The source here was
+written independently; the accompanying documentation describes behaviour that
+was observed and measured, not copied.
+
+Users supply their own firmware resource file
+---------------------------------------------
+
+For the most accurate colours and parameters, ps3waves can read the PS3
+firmware's resource file "lines.qrc". That file is NOT distributed with this
+project. You must obtain it yourself from a PlayStation 3 firmware image or an
+RPCS3 installation that you are entitled to use, where it is located at:
+
+    dev_flash/vsh/resource/qgl/lines.qrc
+
+Point ps3waves at your copy with --qrc, the config file's "qrc =" key, or by
+placing it at ~/.local/share/ps3waves/lines.qrc (see the README). Without it,
+ps3waves runs with its own built-in approximations and ships no Sony data.
+
+Trademarks
+----------
+
+All trademarks, service marks and trade names referenced in this project are the
+property of their respective owners.

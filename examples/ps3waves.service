@@ -1,0 +1,24 @@
+# systemd user unit for the ps3waves Wayland wallpaper.
+#
+# Install:
+#   mkdir -p ~/.config/systemd/user
+#   cp ps3waves.service ~/.config/systemd/user/
+#   systemctl --user enable --now ps3waves.service
+#
+# It starts after the graphical session is up and restarts if it exits. Options go in
+# ~/.config/ps3waves/config (see config.example), so the command line can stay minimal. Edit
+# ExecStart if ps3waves is not on PATH.
+
+[Unit]
+Description=PS3 XMB wave wallpaper
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=ps3waves --wallpaper
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
