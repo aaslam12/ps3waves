@@ -1,0 +1,22 @@
+pkgbase = ps3waves-git
+	pkgdesc = Recreation of the PlayStation 3 XMB wave background, as a window or a Wayland wallpaper
+	pkgver = r1.0000000
+	pkgrel = 1
+	url = https://github.com/aaslam12/ps3waves
+	install = ps3waves-git.install
+	arch = x86_64
+	license = GPL-3.0-or-later
+	makedepends = git
+	makedepends = wayland-protocols
+	depends = glfw
+	depends = glew
+	depends = wayland
+	depends = libglvnd
+	depends = glu
+	depends = zlib
+	provides = ps3waves
+	conflicts = ps3waves
+	source = ps3waves-git::git+https://github.com/aaslam12/ps3waves.git
+	sha256sums = SKIP
+
+pkgname = ps3waves-git
