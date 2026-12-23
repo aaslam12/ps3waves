@@ -68,8 +68,8 @@ within about half a second of saving, so edits apply live. A fully commented tem
 [`examples/config.example`](examples/config.example). A few of the keys:
 
 ```
-colour = daily          # original | daily | daily-flat | 1-12 (window default: original, wallpaper: daily)
-colour_skip = 10,11     # month palettes to leave out of "daily"
+colour = daily          # original | daily | daily-gradient | daily-flat | 1-12 (window default: original, wallpaper: daily)
+colour_skip = 10,11     # month palettes to leave out of "daily" and "original"
 fps = 60                # wallpaper frame cap (0 = the monitors' refresh rate)
 extend = 0.6            # continue the wave past its ends, for wide desktops
 msaa = 4                # anti-aliasing of the wave (0 = off)

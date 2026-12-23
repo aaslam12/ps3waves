@@ -60,16 +60,17 @@ uniform float uAddOff;
 uniform float uShiftY; // screen-space lens shift, calibrated against PS3 footage
 vec4 project(vec3 p) { vec4 c = uProj * vec4(p, 1.0); c.y += uShiftY * c.w; return c; }
 
-vec2 ffdDisp(float u, float w, float T) {
+// The displacement is a function of u plus a function of w (y only): ffdDispU(u) + (0, ffdDispW(w)).
+vec2 ffdDispU(float u, float T) {
     float e   = exp(2.0 * (u - 0.5));
     float th  = (e - 1.0) / (e + 1.0);                       // tanh(u - 0.5)
     float amp = 0.24 * (th + 1.0) * (sin(2.0 * T) + 3.0) * exp(-0.0001 * T);
     float d   = u - 0.8333333 * (sin(0.1 * T) + 0.2);        // drifting hump
-    float dy  = amp * sin(7.85 * u - 2.5 * T - 1.25) + 0.5 * sin(0.25 * T) + exp(-50.0 * d * d)
-              + 0.125 * sin(T - 6.28 * w);
+    float dy  = amp * sin(7.85 * u - 2.5 * T - 1.25) + 0.5 * sin(0.25 * T) + exp(-50.0 * d * d);
     float dx  = 0.2 * u + 1.3 * u * u - 0.15;
     return vec2(dx, dy);
 }
+float ffdDispW(float w, float T) { return 0.125 * sin(T - 6.28 * w); }
 
 vec4 bspline(float t) {
     float t2 = t * t, t3 = t2 * t, it = 1.0 - t;
@@ -80,10 +81,14 @@ vec2 latticeDisp(float s, float w, float T) {
     // cells past 7 / below 0 only occur on the wallpaper extension (the displacement is analytic in u)
     float cu = (s < 0.0 || s >= 1.0) ? floor(s * 8.0) : clamp(floor(s * 8.0), 0.0, 7.0), cw = clamp(floor(w * 4.0), 0.0, 3.0);
     vec4  bu = bspline(s * 8.0 - cu), bw = bspline(w * 4.0 - cw);
+    // sum over m, n of bu[m] bw[n] disp(u_m, w_n): the weights each sum to 1, so the two parts of the
+    // displacement separate and 4 + 4 evaluations replace 16
     vec2  acc = vec2(0.0);
     for (int m = 0; m < 4; ++m)
-        for (int n = 0; n < 4; ++n)
-            acc += bu[m] * bw[n] * ffdDisp((cu + float(m) - 1.0) / 8.0, (cw + float(n) - 1.0) / 4.0, T);
+    {
+        acc += bu[m] * ffdDispU((cu + float(m) - 1.0) / 8.0, T);
+        acc.y += bw[m] * ffdDispW((cw + float(m) - 1.0) / 4.0, T);
+    }
     return acc;
 }
 
@@ -426,15 +431,18 @@ void main() {
 }
 )";
 
-// Bright pass (HDR.mnu GLARE THRESH) into a half-res buffer.
+// Bright pass (HDR.mnu GLARE THRESH) into a quarter-res buffer. uEncoded: uScene is the 8-bit lines
+// buffer itself, decoded here as in LINES_DECODE_FS (linear, so it commutes with the filtering).
 static const char *BRIGHT_FS = R"(
 #version 330 core
 in vec2 vUV;
 out vec4 FragColor;
 uniform sampler2D uScene;
+uniform bool  uEncoded;
 uniform float uThresh;
 void main() {
-    vec3 c = texture(uScene, vUV).rgb;
+    vec4 s = texture(uScene, vUV);
+    vec3 c = uEncoded ? vec3(s.g * 0.5 + s.r * 0.03125) : s.rgb;
     float l = max(c.r, max(c.g, c.b));
     FragColor = vec4(c * max(l - uThresh, 0.0) / max(l, 1e-4), 1.0);
 }
@@ -471,8 +479,13 @@ uniform float uNightAmt, uExposure, uWhite, uGlareLevel, uBackExposure;
 uniform bool uFirmwareBack; // uBack holds back_colours0.fpo's output
 uniform float uLinesGain;
 uniform bool  uFwTone;
+uniform bool  uEncoded; // uLines is the 8-bit lines buffer: decode it here (LINES_DECODE_FS)
 uniform vec3 uCol1, uCol2, uCol3, uCol4;
 uniform vec2 uGridMm; // desktop size in mm; (0,0) = no grid
+vec3 linesAt(vec2 uv) {
+    vec4 s = texture(uLines, uv);
+    return uEncoded ? vec3(s.g * 0.5 + s.r * 0.03125) : s.rgb;
+}
 void main() {
     vec2 tuv  = gUV; // DDS row 0 is the bottom of the screen (checked against PS3 footage)
     vec3 back = uFirmwareBack ? texture(uBack, vUV).rgb
@@ -488,10 +501,10 @@ void main() {
         // The tables hold E*i/8 at texel i and are read with linear filtering at unnormalised coordinate 8x,
         // i.e. between texel centres, so the result is E * max(0, x - 1/16). Checked against two screenshot +
         // RSX-capture pairs of the real XMB (RMS 5.1 and 4.8 levels, better than any straight-line fit).
-        vec3 lines = texture(uLines, vUV).rgb * uLinesGain;
+        vec3 lines = linesAt(vUV) * uLinesGain;
         c = uExposure * max(lines * hgrad + back * vgrad - 0.0625, 0.0) + texture(uGlare, vUV).rgb * uGlareLevel * uExposure * uLinesGain;
     } else {
-        vec3 l = (texture(uLines, vUV).rgb + texture(uGlare, vUV).rgb * uGlareLevel) * uExposure;
+        vec3 l = (linesAt(vUV) + texture(uGlare, vUV).rgb * uGlareLevel) * uExposure;
         l = l * (1.0 + l / (uWhite * uWhite)) / (1.0 + l);
         c = back * vgrad * uBackExposure + l * hgrad * uLinesGain;
     }

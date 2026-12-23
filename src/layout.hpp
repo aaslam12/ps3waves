@@ -77,11 +77,10 @@ struct OutputOverride
 inline bool isAppKey(const std::string &k)
 {
     static const char *keys[] = {
-        "qrc",         "colour",    "color",         "colour_skip", "color_skip",     "colour_blend",
-        "color_blend", "fps",       "own_rate",      "extend",      "early_sparkles", "boot",
-        "boot_vel",    "boot_hold", "boot_handover", "sparkles",    "spark_emit",     "lat_shift",
-        "add_off",     "bend_x",    "shape",         "shading",     "tone",           "month",
-        "day",         "hour"};
+        "qrc",           "colour",   "color",      "colour_skip",    "color_skip", "colour_blend", "color_blend",
+        "fps",           "own_rate", "extend",     "early_sparkles", "boot",       "boot_vel",     "boot_hold",
+        "boot_handover", "sparkles", "spark_emit", "loop_snap",      "lat_shift",  "add_off",      "bend_x",
+        "shape",         "shading",  "tone",       "spark_hold_x",   "month",      "day",          "hour"};
     for (const char *s : keys)
         if (k == s)
             return true;
@@ -296,10 +295,14 @@ inline Layout computeLayout(const std::vector<OutputGeom> &outs, const LayoutCon
     const MmRect &rr = L.rect[ref];
     if (cfg.fitRibbon)
     {
-        // Stretch the full-strength part of the ribbon over the whole desk, so the faded start is off
-        // screen left of the first panel (as the left of the ribbon is off a PS3 screen) and the
-        // ribbon runs off the right edge of the last panel at full strength, not tapering on screen.
-        L.refH = cfg.frameHeightMm > 0 ? cfg.frameHeightMm : L.uni.w() / (Layout::VIEW_RIGHT - Layout::VIEW_LEFT);
+        // Span the ribbon across the whole desk: its faded start sits off screen left of the first
+        // panel and it runs off the right edge of the last at full strength, as on a single screen.
+        // The wave's vertical scale comes from the desk HEIGHT (so a 53 degree FOV fills the desk top
+        // to bottom with the wave's own aspect), NOT the desk width -- driving it from the width
+        // flattened the wave on desks much wider than one 16:9 panel. The desk left edge still sits at
+        // VIEW_LEFT, so the wave flows left to right across every panel; a desk wider than the ribbon's
+        // design span shows more of the wave past VIEW_RIGHT, which `extend` continues (see Tuning).
+        L.refH = cfg.frameHeightMm > 0 ? cfg.frameHeightMm : L.uni.h();
         L.refH *= cfg.zoom;
         L.cx = -Layout::VIEW_LEFT * L.refH + cfg.shiftX; // the desk's left edge sits at VIEW_LEFT
         L.cy = L.uni.h() * 0.5f + cfg.shiftY;            // vertically centred

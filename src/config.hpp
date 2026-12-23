@@ -12,8 +12,8 @@
  * minus the leading dashes and with '-' written as '_', match the command-line flags:
  *
  *   qrc = /path/to/lines.qrc        firmware resource file (overrides the default lookup)
- *   colour = daily                  original | daily | daily-flat | 1-12
- *   colour_skip = 10,11             month palettes left out of daily (or "none")
+ *   colour = daily                  original | daily | daily-gradient | daily-flat | 1-12
+ *   colour_skip = 10,11             month palettes left out of daily and original (or "none")
  *   colour_blend = 0.5              fixed blend 0..1, or HH:MM, toward the next palette
  *   fps = 60                        wallpaper frame cap (0 = the monitors' rate)
  *   own_rate = 0                    1: each monitor at its own refresh rate (default: lock step)
@@ -69,8 +69,11 @@ struct AppConfig
     // --colour semantics, matching main.cpp. Call to set the three Tuning colour fields.
     static void applyColour(const std::string &v, Tuning &t)
     {
-        t.colour     = v == "daily" || v == "daily-flat" ? -1 : v == "original" ? 0 : std::atoi(v.c_str());
-        t.colourFlat = v == "daily-flat";
+        t.colour         = v == "daily" || v == "daily-gradient" || v == "daily-flat" ? -1
+                           : v == "original"                                          ? 0
+                                                                                      : std::atoi(v.c_str());
+        t.colourFlat     = v == "daily-flat";
+        t.colourGradient = v == "daily-gradient";
     }
 
     // --colour-blend semantics: a plain 0..1 number, or a time of day HH:MM.
@@ -152,6 +155,8 @@ struct AppConfig
             ownRate = i() != 0, setOwnRate = true;
         else if (k == "extend")
             t.extend = f();
+        else if (k == "spark_hold_x")
+            t.sparkHoldX = f();
         else if (k == "early_sparkles")
             t.earlySparkles = i();
         else if (k == "boot")
@@ -166,6 +171,8 @@ struct AppConfig
             t.sparkles = i();
         else if (k == "spark_emit")
             t.sparkEmit = i();
+        else if (k == "loop_snap")
+            t.loopSnap = i();
         else if (k == "lat_shift")
             t.latShift = f();
         else if (k == "add_off")

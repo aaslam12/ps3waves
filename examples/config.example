@@ -15,13 +15,17 @@
 #qrc = /home/you/.local/share/ps3waves/lines.qrc
 
 # --- appearance ---
-# Theme colour: original | daily | daily-flat | 1-12.
-#   original    follow the real month (the window default)
+# Theme colour: original | daily | daily-gradient | daily-flat | 1-12.
+#   original    follow the real month like the PS3: its colour blends into the next month's, which rises
+#               from the bottom of the screen around mid-month (the window default)
 #   daily       a different PS3 palette each day, blending to tomorrow's across the day (wallpaper default)
+#   daily-gradient  a different pair of PS3 palettes each day, both visible all day (the second rises from
+#               the bottom of the screen); fades to the next day's pair around midnight
 #   daily-flat  today's palette only, no blend
 #   1-12        a fixed month's palette
 #colour = daily
-# Month palettes to leave out of "daily" (comma-separated, or "none").
+# Month palettes to leave out of "daily" and "original" (comma-separated, or "none"). In "original" the
+# blend stretches over the skipped months: 10,11 gives one slow September-to-December blend.
 #colour_skip = 10,11
 # Fixed blend toward the next palette instead of following the clock: 0..1, or a time of day HH:MM.
 #colour_blend = 0.5
@@ -38,6 +42,10 @@
 #own_rate = 0
 # Continue the wave this many sheet lengths past its ends (for wide multi-monitor desktops).
 #extend = 0.6
+# Sparkle density falls off naturally toward the free end, then holds flat from this along-wave x out to
+# the end, so the outer (widest) monitor keeps sparkles across its whole width instead of thinning out.
+# Lower = hold begins sooner; unset = hold from the base PS3 sheet's free end. Only applies with extend > 0.
+#spark_hold_x = 5
 
 # --- start-up intro ---
 # PS3 cold-boot intro (1 on, 0 off).
@@ -72,6 +80,10 @@
 #lat_shift = 0.048
 #add_off = 1
 #spark_emit = 1
+# loop_snap: 1 reproduces the PS3's periodic lattice-time reset, so the wave snaps roughly every few
+# minutes as it does on real hardware. Default 0 keeps the lattice clock continuous so the wallpaper
+# never snaps (see docs/REVERSE_ENGINEERING.md, "Continuous lattice time").
+#loop_snap = 0
 #bend_x = 1
 #shape = 1
 #shading = 1

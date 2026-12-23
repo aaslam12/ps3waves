@@ -84,6 +84,27 @@ dx = 0.2u + 1.3u² − 0.15                                                     
 
 `T = 10 × cloth time` (`0x4c4e4` passes `+0x2c0 × 10` to the lattice update `0x4a220`), i.e. 0.12 per second.
 
+#### Continuous lattice time (deliberate divergence from the firmware)
+
+The cloth clock resets to 0 once it passes 10 (the `if (time > 10) time = 0` in `Cloth::step`, decoded
+from `custom_render_plugin.sprx`). Because `T = 10 × cloth time`, that reset makes `T` jump by ~100
+radians in a single frame. The FFD terms are `sin(0.1 T)`, `sin(0.25 T)`, `sin(T …)` and an
+`exp(−0.0001 T)` amplitude envelope; a 100-radian jump is not a whole period of any of them, so the
+whole sheet changes shape in one frame. On a real PS3 the wave therefore snaps roughly every
+`10 / (TIMESTEP·1e-4·60) ≈` a few minutes. This is faithful but ugly on a long-running wallpaper.
+
+So by default we drive `T` from a **monotonic** copy of the cloth clock (`Scene::latTime`) that advances
+by the same per-step amount but never wraps. The spring/anchor simulation still uses the wrapping
+`cloth.time` exactly as the firmware does (only the lattice time `T` differs), so the wave's shape is
+unchanged within a cycle and the motion is simply seamless across what would have been the reset. The
+first rendered frame is seeded so the two agree exactly; they differ only where the firmware would have
+snapped. `--loop-snap 1` (config `loop_snap = 1`) restores the authentic periodic reset.
+
+One consequence of a non-wrapping `T`: the `exp(−0.0001 T)` amplitude envelope, which the firmware keeps
+in `[exp(−0.01), 1]` by resetting, now decays slowly as `T` grows over very long uptimes (about −3 % per
+PS3 cycle of ~a few minutes becomes a gradual flattening over many hours). It is imperceptible frame to
+frame and far less objectionable than the snap; use `--loop-snap 1` for exact-hardware behaviour.
+
 ### Deformation: `spline.elf` (decoded, SPU)
 
 The job's parameter block is the lattice object from `+0x40`: `+32 = FFD SCALE1`, `+48 = FFD SCALE2`,

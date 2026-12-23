@@ -83,6 +83,13 @@ struct ParticleSim
         // the grid); births outside LifeBounds are dropped. Null = the fitted slab above.
         const float *sheet  = nullptr;
         int          sheetG = 0, sheetGa = 0; // grid: sheetGa (0 = sheetG) along the wave x sheetG across
+        // Optional length-sheetGa cumulative table of per-column birth weight, used to place a birth's
+        // along-wave column (inverse-CDF). It encodes the desired spatial density: the PS3's natural
+        // fall-off toward the free end over the base sheet, then a flat hold (constant density) across
+        // the stretched extension, so a wide desktop keeps sparkles to its far edge instead of thinning
+        // out. Strictly increasing, sheetWcdf[0] = 0. Null = sample the parameter uniformly (the PS3 /
+        // single-monitor behaviour).
+        const float *sheetWcdf    = nullptr;
         int          maxParticles = 2400;
     };
 
@@ -124,8 +131,20 @@ struct ParticleSim
         P p{};
         if (s.sheet)
         {
-            const int    Ga = s.sheetGa > 0 ? s.sheetGa : s.sheetG;
-            float        u = rng01() * (Ga - 1), v = rng01() * (s.sheetG - 1);
+            const int Ga = s.sheetGa > 0 ? s.sheetGa : s.sheetG;
+            float     u;
+            if (s.sheetWcdf) // place the along-wave column by the birth-weight CDF (natural fall-off, then flat hold)
+            {
+                float wt = rng01() * s.sheetWcdf[Ga - 1];
+                int   lo = 0;
+                while (lo < Ga - 2 && s.sheetWcdf[lo + 1] < wt)
+                    ++lo;
+                float span = s.sheetWcdf[lo + 1] - s.sheetWcdf[lo];
+                u          = lo + (span > 1e-9f ? (wt - s.sheetWcdf[lo]) / span : 0.0f);
+            }
+            else
+                u = rng01() * (Ga - 1);
+            float        v  = rng01() * (s.sheetG - 1);
             int          iu = std::min((int)u, Ga - 2), iv = std::min((int)v, s.sheetG - 2);
             float        fu = u - iu, fv = v - iv;
             const float *q00 = s.sheet + ((size_t)iv * Ga + iu) * 3, *q10 = q00 + 3;
@@ -298,7 +317,7 @@ struct ParticleShaders
         GLuint                                      prog = 0;
         RsxVertexProgram                            vp;
         RsxFragmentProgram                          fp;
-        GLint                                       locVC = -1, locC = -1, locCamPV = -1;
+        GLint                                       locVC = -1, locC = -1, locCamPV = -1, locSparkSize = -1;
         std::map<int, std::array<float, 4>>         vcon; // constant register -> value
         std::map<std::string, std::array<float, 4>> fcon; // fragment param -> value
     } pass[2];
@@ -306,7 +325,11 @@ struct ParticleShaders
     GLuint irid = 0, vao = 0, cornerVbo = 0, partVbo = 0;
     int    capacity     = 0;
     bool   camPerVertex = false; // wide desktops: per-sparkle camera x (see init)
-    bool   ok           = false;
+    // Per-sparkle size scale by along-wave x: (mid/near scale, far scale, seam x, ramp width). Sparkles
+    // at x <= seam keep firmware size (the inner/single-monitor look); past it they ramp to the smaller,
+    // sharper outer-panel sizes. seam = 1e9 disables it (every sparkle firmware size). See init/sparkSizeK.
+    float sparkSize[4] = {1.0f, 1.0f, 1e9f, 1.0f};
+    bool  ok           = false;
 
     static GLuint compile(GLenum type, const std::string &src)
     {
@@ -334,20 +357,36 @@ struct ParticleShaders
             std::string err;
             const auto *vpo = qrc.get(std::string("lib/particles/") + NAME[k] + ".vpo");
             const auto *fpo = qrc.get(std::string("lib/particles/") + NAME[k] + ".fpo");
-            // _LightPack[0].x is the camera's x: focus (sparkle size) is the distance from it. On wide
-            // desktops (uCamPerVertex = 1) it moves per sparkle just far enough that the sparkle lies inside
-            // the PS3's 16:9 frame, like the wave's shading camera, so outer monitors don't defocus.
-            static const char         *PRELUDE = "uniform float uCamPerVertex;\n"
-                                                 "float ps3CamX(vec3 p, float c) {\n"
-                                                 "    if (uCamPerVertex < 0.5) return c;\n"
-                                                 "    float d = 2.0 - p.z;\n"
-                                                 "    return p.x - clamp(p.x / d, -0.886, 0.886) * d;\n"
-                                                 "}\n";
+            // _LightPack[0].x is the camera x the vertex program measures focus (hence sparkle size)
+            // from. Moving it per sparkle (to pull an off-axis sparkle into focus on a wide desktop)
+            // tilts the billboard so sharp dots project as horizontal streaks on the outer panel, so we
+            // leave it off (camPerVertex = false; uCamPerVertex = 0 -> return the real camera x). Far
+            // sparkles are kept crisp instead by scaling their size per sparkle (sparkSizeK) by position.
+            // The per-sparkle camera form is kept here, dormant, as uCamPerVertex * sparkle x.
+            //
+            // sparkSizeK gives the per-sparkle size scale. uSparkSize = (midNearK, farK, seamX, rampW).
+            // A sparkle whose along-wave x is at/below seamX (the inner panel, e.g. the one showing the
+            // PS3 1:1) keeps the firmware size (scale 1); past the seam it ramps over rampW to the outer
+            // panel's smaller, sharper sizes. Returns (mid/near scale, far scale). Off (seamX huge) = 1.
+            static const char *PRELUDE =
+                "uniform float uCamPerVertex;\n"
+                "uniform vec4  uSparkSize;\n" // (midNearK, farK, seamX, rampW)
+                "float ps3CamX(vec3 p, float c) {\n"
+                "    return uCamPerVertex <= 0.0 ? c : p.x * uCamPerVertex;\n"
+                "}\n"
+                "vec2 sparkSizeK(vec3 p) {\n"
+                "    if (uSparkSize.z > 1e8) return vec2(1.0);\n"
+                "    float t = clamp((p.x - uSparkSize.z) / max(uSparkSize.w, 1e-3), 0.0, 1.0);\n"
+                "    return mix(vec2(1.0), uSparkSize.xy, t);\n"
+                "}\n";
             RsxVertexProgram           probe;
             bool                       okv = vpo && translateRsxVertexProgram(*vpo, probe, err);
             std::map<int, std::string> ov;
             if (okv && probe.params.count("_LightPack[0]"))
                 ov[probe.params["_LightPack[0]"]] = "vec4(ps3CamX(v0.xyz, $C.x), $C.yzw)";
+            if (okv && probe.params.count("_ParticleSize"))
+                ov[probe.params["_ParticleSize"]] =
+                    "vec4($C.xy * sparkSizeK(v0.xyz).x, $C.z * sparkSizeK(v0.xyz).y, $C.w)";
             if (!okv || !fpo || !translateRsxVertexProgram(*vpo, p.vp, err, ov, PRELUDE) ||
                 !translateRsxFragmentProgram(*fpo, p.fp, err, "vec4(0.0)", true))
             {
@@ -371,9 +410,10 @@ struct ParticleShaders
                 std::cerr << "particle program " << NAME[k] << ": " << log << std::endl;
                 return false;
             }
-            p.locVC    = glGetUniformLocation(p.prog, "uVC");
-            p.locCamPV = glGetUniformLocation(p.prog, "uCamPerVertex");
-            p.locC     = glGetUniformLocation(p.prog, "uC");
+            p.locVC        = glGetUniformLocation(p.prog, "uVC");
+            p.locCamPV     = glGetUniformLocation(p.prog, "uCamPerVertex");
+            p.locSparkSize = glGetUniformLocation(p.prog, "uSparkSize");
+            p.locC         = glGetUniformLocation(p.prog, "uC");
             glUseProgram(p.prog);
             for (auto &s : p.fp.samplers)
                 glUniform1i(glGetUniformLocation(p.prog, ("uTex" + std::to_string(s.second)).c_str()), 0);
@@ -472,7 +512,8 @@ struct ParticleShaders
             }
             if (!vc.empty())
                 glUniform4fv(p.locVC, (GLsizei)(vc.size() / 4), vc.data());
-            glUniform1f(p.locCamPV, camPerVertex ? 1.0f : 0.0f);
+            glUniform1f(p.locCamPV, camPerVertex ? 1.0f : 0.0f); // off by default (see ps3CamX)
+            glUniform4fv(p.locSparkSize, 1, sparkSize);
             std::vector<float> fc = p.fp.constants;
             for (auto &kv : p.fcon)
             {

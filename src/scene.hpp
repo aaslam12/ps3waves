@@ -23,6 +23,7 @@
 
 #include <GL/glew.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <ctime>
@@ -72,16 +73,24 @@ struct Tuning
     float       timeOffset   = 0.0f;
     int         sparkles = 1; // 1: the firmware particle sim + shaders; 0: the old hash-driven GL_POINTS approximation
     float extend = -1.0f;     // extra sheet length past each end, in sheet units (wallpaper: wide desktops); <0 = auto
-    float addOff = 1.0f;      // 1: add FFD OFFSET back after the lattice (the decoded formula's last term); 0 = before
-    int   earlySparkles = 0;  // 1: sparkles visible from the first frame of the start-up intro (PS3: from ~6 s)
+    // Sparkle density falls off naturally toward the free end, then holds flat from this along-wave x out
+    // to the end (wide desktops: keep sparkles across the outer panel instead of thinning out). <= -1e29 =
+    // auto (hold from the base PS3 sheet's free end).
+    float sparkHoldX = -1e30f;
+    float addOff     = 1.0f; // 1: add FFD OFFSET back after the lattice (the decoded formula's last term); 0 = before
+    int   earlySparkles = 0; // 1: sparkles visible from the first frame of the start-up intro (PS3: from ~6 s)
     float bootVelK      = 5.5f;   // start-up emission speed scale (fitted to the 10:52 start-up capture; 1 = mnu value)
     int   colour        = 0;      // theme colour: 0 = the PS3's "Original" (follows the month), 1-12 = that
                                   // month's colour, -1 = a random one of the 12 each day (never the same twice running)
-    int      colourFlat  = 0;     // daily: 1 = today's palette only, no blend toward tomorrow's
+    int      colourFlat     = 0;  // daily: 1 = today's palette only, no blend toward tomorrow's
+    int      colourGradient = 0;  // daily: 1 = hold the two-colour gradient all day (dailyGradientTime)
     float    colourBlend = -1.0f; // >= 0: fixed blend toward the second palette (0..1) instead of following the clock
-    unsigned colourSkip  = 0;     // month palettes left out of --colour daily (bit m); none by default (--colour-skip)
+    unsigned colourSkip  = 0; // month palettes left out of daily and original (bit m); none by default (--colour-skip)
     float    latShift    = 0.048f; // lattice-x shift of the whole sheet (fit to 7 RSX captures; see docs); 0 = before
     int      sparkEmit   = 1;      // 1: sparkles are born on the wave sheet (captures); 0: the earlier fitted slab
+    int      loopSnap    = 0;      // 1: the PS3's periodic lattice-time reset (cloth clock wraps at 10, so the wave
+                                   // snaps ~every 14 min, as on real hardware). 0 (default): a continuous lattice
+                                   // clock, so the wallpaper never snaps. See Scene::update and docs.
 };
 
 // LINE1.mnu. Defaults are the firmware's override/day values; night defaults below.
@@ -831,10 +840,11 @@ struct BackgroundShader
 // blur run per target, so each view keeps its own; expect tiny glare differences at monitor seams.
 struct ViewTargets
 {
-    Target   scene, bright, blurA, blurB, backT;
-    MsTarget sceneMS; // only used when MSAA is on; resolved into `scene`
-    Target   lines8;  // firmware shading: the wave's 8-bit encoded lines buffer
-    MsTarget lines8MS;
+    Target                scene, bright, blurA, blurB, backT;
+    std::array<float, 11> backKey{}; // what backT was drawn with; redrawn only when this changes
+    MsTarget              sceneMS;   // only used when MSAA is on; resolved into `scene`
+    Target                lines8;    // firmware shading: the wave's 8-bit encoded lines buffer
+    MsTarget              lines8MS;
 
     ViewTargets()
     {
@@ -916,6 +926,9 @@ class Scene
         cloth.reset();
         cloth.warmUp(scene_cfg::CLOTH_WARMUP);
         clothSteps = 0;
+        // Seed the continuous lattice clock to the (wrapped) cloth clock after warm-up, so the first
+        // frame matches the authentic path exactly; it then diverges only at the cloth clock's wrap.
+        latTime = cloth.time;
 
         glEnable(GL_PROGRAM_POINT_SIZE);
         glDisable(GL_DEPTH_TEST);
@@ -930,44 +943,52 @@ class Scene
     // Advance to the instant (month, day, hour, year) at wall-clock time t seconds. Steps the cloth
     // the right number of fixed-rate steps, reloads month textures on change, and blends the
     // day/night LINE1 parameters. Call once per frame, before render().
-    // The colour of the day for --colour daily: one of the PS3's twelve month palettes, picked by a
-    // hash of the date, re-picked if it equals the previous day's pick.
+    // The colour of the day for --colour daily: the PS3's twelve month palettes (less the skipped ones) dealt
+    // like a shuffled deck, so each comes up once before any repeats. The deck is two fixed halves (every other
+    // palette), each reshuffled every time round, so a colour stays away for at least about half a deck. The
+    // shuffle is seeded by the date, so a date always gives the same colour.
     static int dailyColour(int year, int month, int day, unsigned skip)
     {
-        int allowed[12], n = 0;
+        std::vector<int> half[2];
+        int              n = 0;
         for (int m = 1; m <= 12; ++m)
             if (!(skip >> m & 1))
-                allowed[n++] = m;
+                half[n++ % 2].push_back(m);
         if (n == 0)
             return month;
-        auto pick = [](int y, int m, int d)
-        {
-            std::tm tm{};
-            tm.tm_year = y - 1900, tm.tm_mon = m - 1, tm.tm_mday = d, tm.tm_hour = 12;
-            std::time_t tt = std::mktime(&tm); // normalises d = 0 to the previous month's last day
-            std::tm    *n  = std::localtime(&tt);
-            uint32_t    h  = (uint32_t)((n->tm_year + 1900) * 10000 + (n->tm_mon + 1) * 100 + n->tm_mday);
-            h ^= h >> 16, h *= 0x7feb352du, h ^= h >> 15, h *= 0x846ca68bu, h ^= h >> 16;
-            return h;
-        };
-        // walk forward from a month back so each day is compared with the previous day's final colour
-        int c = -1;
-        for (int k = 30; k >= 0; --k)
-        {
-            uint32_t a = pick(year, month, day - k);
-            int      r = (int)(a % n);
-            if (r == c && n > 1)
-                r = (c + 1 + (int)((a / n) % (n - 1))) % n;
-            c = r;
-        }
-        return allowed[c];
+        std::tm tm{};
+        tm.tm_year = year - 1900, tm.tm_mon = month - 1, tm.tm_mday = day; // timegm normalises day + 1
+        const long        date   = (long)(timegm(&tm) / 86400);
+        const size_t      at     = (size_t)(date % n);
+        const bool        second = at >= half[0].size();
+        std::vector<int> &h      = half[second];
+        std::mt19937      rng((uint32_t)(date / n * 2 + second));
+        for (size_t i = h.size() - 1; i > 0; --i) // not std::shuffle: its order differs between libraries
+            std::swap(h[i], h[rng() % (i + 1)]);
+        return h[second ? at - half[0].size() : at];
+    }
+
+    // --colour daily-gradient: the blend time (0..30, as _MonthTime) at an hour of the day. The firmware
+    // shader blends by height: at screen height y (0 bottom, 1 top) the second palette's weight is
+    // 0.5 - 0.5 tanh(k (1 + y - time / 10)), k = 0.1 + (time - 15)^2 * 2 / 45. The two ends of the screen
+    // differ most near time = 10 (about half the second palette at the bottom, almost none at the top), so
+    // that is held all day. The hour either side of midnight runs the rest of the blend, 10 -> 30 and then
+    // 0 -> 10 with the next day's pair, whose first palette is this day's second: no jump at midnight.
+    static float dailyGradientTime(float hour)
+    {
+        const float HOLD = 10.0f, FADE_H = 1.0f;
+        float       in = smooth(0.0f, FADE_H, hour), out = smooth(24.0f - FADE_H, 24.0f, hour);
+        return HOLD * in + (30.0f - HOLD) * out;
     }
 
     void update(int month, int day, float hour, int year, float t)
     {
         // Theme colour. The background blends from one month palette (colA) to a second (colB) by colT:
-        //  original: this month -> the next palette not skipped, across the month (as the PS3 does);
+        //  original: this month -> the next palette not skipped, across the month (as the PS3 does). Skipped
+        //            months lengthen the blend: with 10 and 11 skipped, September -> December runs over all
+        //            three months;
         //  daily:    today's palette -> tomorrow's, across the day (seamless at midnight);
+        //            daily-gradient holds the two-colour part of that blend all day (dailyGradientTime);
         //  1-12:     that palette alone.
         {
             auto  skipped = [&](int m) { return (tune.colourSkip >> m & 1) != 0; };
@@ -983,16 +1004,30 @@ class Scene
                 a = b = tune.colour, mt = 0.0f;
             else
             {
+                int before = 0, y = year; // days from the start of palette a's month to this one
                 for (int k = 0; k < 12 && skipped(a); ++k)
+                {
                     a = (a + 10) % 12 + 1; // previous palette
-                b = a % 12 + 1;
+                    y -= a == 12;
+                    before += daysIn(a, y);
+                }
+                int span = daysIn(a, y); // days from there to the start of palette b's month
+                b        = a % 12 + 1;
                 for (int k = 0; k < 12 && skipped(b); ++k)
+                {
+                    y += b == 1;
+                    span += daysIn(b, y);
                     b = b % 12 + 1;
+                }
                 if (skipped(a))
-                    a = b = month;
+                    a = b = month; // every month is skipped
+                else
+                    mt = 30.0f * (float)(before + day - 1) / (float)span;
             }
             if (tune.colour == -1 && tune.colourFlat)
                 b = a, mt = 0.0f;
+            else if (tune.colour == -1 && tune.colourGradient && tune.colourBlend < 0.0f)
+                mt = dailyGradientTime(hour);
             else if (tune.colourBlend >= 0.0f && !(tune.colour >= 1 && tune.colour <= 12))
                 mt = 30.0f * std::fmin(tune.colourBlend, 1.0f);
             month = a, colB = b, colT = mt;
@@ -1041,7 +1076,16 @@ class Scene
         double acc  = (double)t * tune.speed * CLOTH_HZ;
         long   want = (long)acc;
         for (; clothSteps < want; ++clothSteps)
+        {
             cloth.step();
+            // A monotonic copy of the cloth clock's increment. cloth.time itself wraps at 10 (the
+            // firmware does this), which makes the lattice time T = 10*cloth.time snap back ~100
+            // radians roughly every 14 minutes and the whole wave jump in one frame. latTime
+            // advances by the same per-step amount but never wraps, so by default the lattice motion
+            // is seamless (see waveT below and docs/REVERSE_ENGINEERING.md). --loop-snap restores the
+            // authentic reset.
+            latTime += cloth.timestep * 1e-4;
+        }
         if (tune.shape)
         {
             // the accumulator's remainder is the interpolation fraction (this+716)
@@ -1059,8 +1103,14 @@ class Scene
         // Lattice time (0x4c4e4): 10 x the cloth's clock, which advances TIMESTEP * 1e-4 per step.
         // Rendered between the last two steps (renderCopy's fraction), so on displays faster than 60 Hz
         // the lattice moves smoothly too instead of in 1/60 s steps.
-        stepFrac = (float)(acc - (double)want);
-        waveT    = (cloth.time - (1.0f - stepFrac) * L.timestep * 1e-4f * tune.speed) * 10.0f + tune.timeOffset;
+        //
+        // The clock we scale by 10 is latTime (monotonic) by default, or cloth.time (wraps at 10, like
+        // the firmware) when --loop-snap is set. The two agree within each ~14 min cycle; they differ
+        // only at the cloth clock's wrap, where cloth.time resets to 0 and the wave visibly snaps. See
+        // docs/REVERSE_ENGINEERING.md ("Continuous lattice time").
+        stepFrac        = (float)(acc - (double)want);
+        double latClock = tune.loopSnap ? (double)cloth.time : latTime;
+        waveT           = (float)((latClock - (1.0 - stepFrac) * cloth.timestep * 1e-4) * 10.0) + tune.timeOffset;
         ++frameNo; // the baked sheet (bakeSheet) is redone once per update
         sampleSheet(
             reinterpret_cast<const float *>(tune.shape ? (const void *)clothOut.data() : (const void *)cloth.P.data()));
@@ -1204,15 +1254,20 @@ class Scene
             s.sheetG = SHEET_G;
             if (tune.extend > 0.0f)
             {
-                // wide desktops: emit along the extended sheet at the same density, and let
-                // sparkles live past the PS3's x LifeBounds
+                // wide desktops: emit along the extended sheet with a density that falls off naturally
+                // then holds flat past the outer panel's edge (sheetWcdf), and let sparkles live across
+                // the whole extended wave.
                 const_cast<Scene *>(this)->extendSheet();
-                s.sheet   = sheetExt.data();
-                s.sheetGa = sheetExtGa;
-                float k   = (float)(sheetExtGa - 1) / (SHEET_G - 1);
+                s.sheet     = sheetExt.data();
+                s.sheetGa   = sheetExtGa;
+                s.sheetWcdf = sheetExtWcdf.data();
+                float k     = (float)(sheetExtGa - 1) / (SHEET_G - 1);
                 s.emitPerFrame *= k;
                 s.maxParticles = (int)(s.maxParticles * k);
-                s.lifeMin[0] = -1e9f, s.lifeMax[0] = 1e9f;
+                // Bound x to the extended wave's own x span (plus a little slack for drift), not infinity,
+                // so far out-of-focus blobs do not pile up past the ribbon on the widest panel.
+                float xmax = sheetExtXmax, xmin = sheetExtXcdf.back(), m = 0.2f * (xmax - xmin) + 3.0f;
+                s.lifeMin[0] = xmin - m, s.lifeMax[0] = xmax + m;
             }
         }
         return s;
@@ -1239,10 +1294,16 @@ class Scene
         const bool ms = tune.msaa > 1;
 
         // Resize this view's render targets to the (super-sampled) viewport.
-        t.scene.resize(sw, sh);
-        if (ms)
-            t.sceneMS.resize(sw, sh, tune.msaa);
         const bool fwShade = tune.fwShade && !std::getenv("PS3W_MASK");
+        // Old hash-driven point approximation (--sparkles 0), drawn into the lines layer.
+        const bool oldPoints = !tune.sparkles && capParts.empty() && simParts.empty();
+        const bool direct    = fwShade && !oldPoints;
+        if (!direct)
+        {
+            t.scene.resize(sw, sh);
+            if (ms)
+                t.sceneMS.resize(sw, sh, tune.msaa);
+        }
         if (fwShade)
         {
             t.lines8.resize(sw, sh);
@@ -1254,22 +1315,29 @@ class Scene
         {
             // The background is a smooth gradient: rendered at quarter resolution and filtered up it differs
             // by at most one 8-bit level, at a quarter of the cost of the firmware shader.
-            t.backT.resize(std::max(1, fw / 4), std::max(1, fh / 4));
-            t.backT.bind();
-            glBindVertexArray(emptyVAO);
-            backShader.loadTextures(qrc, curMonth, colB);
-            float lo[2] = {view.uv0x, view.uv0y}, hi[2] = {view.uv1x, view.uv1y};
-            // During a cold boot the PS3 shows the background at 10:00 (0x11120 passes hour 10 to 0x10900) and
-            // cross-fades to the real time at the hand-over (_Alpha = the 1 s blend weight).
-            if (bootBack < 1.0f)
+            // Its inputs change about once a second (the clock), so it is kept until one of them does.
+            const std::array<float, 11> key = {(float)fw,       (float)fh,   view.uv0x, view.uv0y, view.uv1x, view.uv1y,
+                                               (float)curMonth, (float)colB, colT,      curHour,   bootBack};
+            if (key != t.backKey)
             {
-                backShader.draw(prm, 10.0f, colT, lo, hi);
-                glEnable(GL_BLEND);
-                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                t.backKey = key;
+                t.backT.resize(std::max(1, fw / 4), std::max(1, fh / 4));
+                t.backT.bind();
+                glBindVertexArray(emptyVAO);
+                backShader.loadTextures(qrc, curMonth, colB);
+                float lo[2] = {view.uv0x, view.uv0y}, hi[2] = {view.uv1x, view.uv1y};
+                // During a cold boot the PS3 shows the background at 10:00 (0x11120 passes hour 10 to 0x10900) and
+                // cross-fades to the real time at the hand-over (_Alpha = the 1 s blend weight).
+                if (bootBack < 1.0f)
+                {
+                    backShader.draw(prm, 10.0f, colT, lo, hi);
+                    glEnable(GL_BLEND);
+                    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                }
+                if (bootBack > 0.0f)
+                    backShader.draw(prm, curHour, colT, lo, hi, bootBack);
+                glDisable(GL_BLEND);
             }
-            if (bootBack > 0.0f)
-                backShader.draw(prm, curHour, colT, lo, hi, bootBack);
-            glDisable(GL_BLEND);
         }
 
         // Glare buffers (bright pass + two blur ping-pong targets), quarter resolution.
@@ -1383,62 +1451,67 @@ class Scene
         }
 
         // --- lines layer (wave + sparkles) into an HDR buffer ---
-        if (ms)
-            t.sceneMS.bind();
-        else
-            t.scene.bind();
-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        if (fwShade)
+        // With firmware shading the only thing this layer would hold is the decoded wave, so the glare and
+        // composite passes read the 8-bit buffer directly and the HDR buffer is skipped.
+        if (!direct)
         {
-            glBindVertexArray(emptyVAO);
-            glUseProgram(decodeProg);
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, t.lines8.tex);
-            glUniform1i(glGetUniformLocation(decodeProg, "uLines8"), 0);
-            glDrawArrays(GL_TRIANGLES, 0, 3);
-        }
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_ONE, GL_ONE); // light is additive
+            if (ms)
+                t.sceneMS.bind();
+            else
+                t.scene.bind();
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            if (fwShade)
+            {
+                glBindVertexArray(emptyVAO);
+                glUseProgram(decodeProg);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, t.lines8.tex);
+                glUniform1i(glGetUniformLocation(decodeProg, "uLines8"), 0);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+            }
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ONE); // light is additive
 
-        if (!fwShade)
-        {
-            glUseProgram(waveProg);
-            setWave(waveProg);
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, texFres);
-            glUniform1i(glGetUniformLocation(waveProg, "uFresLUT"), 0);
-            glUniform1f(glGetUniformLocation(waveProg, "uBrightness"), L.brightness);
-            glUniform1f(glGetUniformLocation(waveProg, "uFresnel"), L.fresnel);
-            glUniform1f(glGetUniformLocation(waveProg, "uMipBias"), L.mipBias);
-            glUniform1f(glGetUniformLocation(waveProg, "uSpacing"), L.spacing);
-            glUniform1f(glGetUniformLocation(waveProg, "uNormScale"), tune.normScale);
-            glUniform1f(glGetUniformLocation(waveProg, "uGain"), tune.waveGain);
-            glUniform1i(glGetUniformLocation(waveProg, "uMask"), std::getenv("PS3W_MASK") ? 1 : 0);
-            glBindVertexArray(waveVAO);
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, (GLsizei)(meshVerts));
-        }
+            if (!fwShade)
+            {
+                glUseProgram(waveProg);
+                setWave(waveProg);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, texFres);
+                glUniform1i(glGetUniformLocation(waveProg, "uFresLUT"), 0);
+                glUniform1f(glGetUniformLocation(waveProg, "uBrightness"), L.brightness);
+                glUniform1f(glGetUniformLocation(waveProg, "uFresnel"), L.fresnel);
+                glUniform1f(glGetUniformLocation(waveProg, "uMipBias"), L.mipBias);
+                glUniform1f(glGetUniformLocation(waveProg, "uSpacing"), L.spacing);
+                glUniform1f(glGetUniformLocation(waveProg, "uNormScale"), tune.normScale);
+                glUniform1f(glGetUniformLocation(waveProg, "uGain"), tune.waveGain);
+                glUniform1i(glGetUniformLocation(waveProg, "uMask"), std::getenv("PS3W_MASK") ? 1 : 0);
+                glBindVertexArray(waveVAO);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, (GLsizei)(meshVerts));
+            }
 
-        // Old hash-driven point approximation (--sparkles 0). The firmware sim (--sparkles 1) draws
-        // after the composite instead, so it is not tone-mapped by our glare/exposure (matching the
-        // PS3, which draws the particles onto the final frame).
-        if (!tune.sparkles && capParts.empty() && simParts.empty())
-        {
-            glUseProgram(partProg);
-            setWave(partProg);
-            glUniform1f(glGetUniformLocation(partProg, "uTime"), curT);
-            glUniform1f(glGetUniformLocation(partProg, "uViewportH"), (float)sh);
-            glUniform1f(glGetUniformLocation(partProg, "uTanHalfFov"), view.tanHalfFovY);
-            glUniform1f(glGetUniformLocation(partProg, "uSS"), (float)S);
-            glBindVertexArray(partVAO);
-            glDrawArrays(GL_POINTS, 0, scene_cfg::NUM_PARTICLES);
-        }
-        glDisable(GL_BLEND);
-        if (ms)
-        {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, t.sceneMS.fbo);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, t.scene.fbo);
-            glBlitFramebuffer(0, 0, sw, sh, 0, 0, sw, sh, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            // Old hash-driven point approximation (--sparkles 0). The firmware sim (--sparkles 1) draws
+            // after the composite instead, so it is not tone-mapped by our glare/exposure (matching the
+            // PS3, which draws the particles onto the final frame).
+            if (oldPoints)
+            {
+                glUseProgram(partProg);
+                setWave(partProg);
+                glUniform1f(glGetUniformLocation(partProg, "uTime"), curT);
+                glUniform1f(glGetUniformLocation(partProg, "uViewportH"), (float)sh);
+                glUniform1f(glGetUniformLocation(partProg, "uTanHalfFov"), view.tanHalfFovY);
+                glUniform1f(glGetUniformLocation(partProg, "uSS"), (float)S);
+                glBindVertexArray(partVAO);
+                glDrawArrays(GL_POINTS, 0, scene_cfg::NUM_PARTICLES);
+            }
+            glDisable(GL_BLEND);
+            if (ms)
+            {
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, t.sceneMS.fbo);
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, t.scene.fbo);
+                glBlitFramebuffer(0, 0, sw, sh, 0, 0, sw, sh, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            }
         }
 
         // --- glare: bright pass + separable blur ---
@@ -1446,8 +1519,9 @@ class Scene
         t.bright.bind();
         glUseProgram(brtProg);
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, t.scene.tex);
+        glBindTexture(GL_TEXTURE_2D, direct ? t.lines8.tex : t.scene.tex);
         glUniform1i(glGetUniformLocation(brtProg, "uScene"), 0);
+        glUniform1i(glGetUniformLocation(brtProg, "uEncoded"), direct);
         glUniform1f(glGetUniformLocation(brtProg, "uThresh"), tune.fwTone ? curLook.glareThresh : prm.glareThresh);
         glDrawArrays(GL_TRIANGLES, 0, 3);
 
@@ -1471,7 +1545,8 @@ class Scene
         glBindFramebuffer(GL_FRAMEBUFFER, view.dstFbo);
         glViewport(view.vpX, view.vpY, view.vpW, view.vpH);
         glUseProgram(compProg);
-        GLuint      compTex[5]  = {texDay, texNight, t.scene.tex, t.blurB.tex, fwBack ? t.backT.tex : texDay};
+        GLuint      compTex[5]  = {texDay, texNight, direct ? t.lines8.tex : t.scene.tex, t.blurB.tex,
+                                   fwBack ? t.backT.tex : texDay};
         const char *compName[5] = {"uDay", "uNight", "uLines", "uGlare", "uBack"};
         for (int i = 0; i < 5; ++i)
         {
@@ -1486,6 +1561,7 @@ class Scene
         glUniform2f(glGetUniformLocation(compProg, "uUvHi"), view.uv1x, view.uv1y);
         glUniform2f(glGetUniformLocation(compProg, "uGridMm"), std::getenv("PS3W_GRID") ? view.unionMmW : 0.0f,
                     std::getenv("PS3W_GRID") ? view.unionMmH : 0.0f);
+        glUniform1i(glGetUniformLocation(compProg, "uEncoded"), direct);
         glUniform1f(glGetUniformLocation(compProg, "uNightAmt"), night);
         glUniform1f(glGetUniformLocation(compProg, "uBackExposure"), tune.backExposure);
         glUniform1i(glGetUniformLocation(compProg, "uFirmwareBack"), fwBack ? 1 : 0);
@@ -1518,9 +1594,22 @@ class Scene
         else if (tune.sparkles && sparkles.ok)
         {
             setParticleUniforms(view);
-            int n = psim.pack(stepFrac);
-            if (n > 0)
-                sparkles.draw(psim.buf.data(), n);
+            // PS3W_ONE_SPARKLE=x,y,z: draw a single, fixed, full-brightness sparkle at that view-space
+            // point (identity rotation) instead of the live cloud. Deterministic, so a --dump frame can
+            // be measured to check whether a sparkle is round on each monitor. Debug only.
+            if (const char *os = std::getenv("PS3W_ONE_SPARKLE"))
+            {
+                float p[3] = {0.0f, 0.0f, -6.0f};
+                std::sscanf(os, "%f,%f,%f", &p[0], &p[1], &p[2]);
+                std::array<float, 8> one = {p[0], p[1], p[2], 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+                sparkles.draw(one.data(), 1);
+            }
+            else
+            {
+                int n = psim.pack(stepFrac);
+                if (n > 0)
+                    sparkles.draw(psim.buf.data(), n);
+            }
         }
     }
 
@@ -1555,7 +1644,11 @@ class Scene
         // _LightPack column 0 is the camera position (0, 0, EYE_BACK): focus distance and lighting are
         // measured from it. On a wide desktop its x moves per sparkle in the vertex program.
         sparkles.setParam("_LightPack[0]", 0.0f, q.spotPos[0], q.spotAttn[0], q.lambertCoeff);
-        sparkles.camPerVertex = tune.extend > 0.0f; // per-sparkle camera on wide desktops (vertex program)
+        // Keep the camera on-axis for every sparkle (no per-sparkle x shift): shifting it tilts the
+        // billboard and projects the sharp dots as horizontal streaks on the outer panel. Sparkles stay
+        // round. Far sparkles are kept crisp instead by capping the far-focus size growth below (sizeFar),
+        // not by moving the camera.
+        sparkles.camPerVertex = false;
         sparkles.setParam("_LightPack[1]", 0, q.spotPos[1], q.spotAttn[1], q.specularCoeff);
         sparkles.setParam("_LightPack[2]", scene_cfg::EYE_BACK, q.spotPos[2], q.spotAttn[2], q.exposure);
         sparkles.setParam("_LightPack[3]", 1, q.specularPower, 0, q.colorControl);
@@ -1580,7 +1673,18 @@ class Scene
         // The start-up modes hold the sparkles at global alpha 0 until the hand-over (the PS3 waits out its
         // health warning); --early-sparkles shows them from the first frame instead.
         sparkles.setParam("_Transparency", q.fresnel, tune.earlySparkles ? 1.0f : q.globalAlpha, 0, 0);
+        // _ParticleSize stays at the firmware values, so the inner panel (the one showing the PS3 1:1,
+        // like a single monitor) looks exactly like the original. On a wide desktop the outer panel keeps
+        // the same near/mid sparkle size as the inner one (scale 1), so the dots match across monitors;
+        // only the far bloom is capped (to 0.06x) per sparkle, ramping in from the seam, so the far
+        // sparkles stay sharp dots instead of the firmware's big faint smears. The seam (sparkHoldX, the
+        // outer panel's inner edge) set huge off the wide-desktop path disables the per-sparkle scale.
         sparkles.setParam("_ParticleSize", q.sizeMiddle, q.sizeNear, q.sizeFar, 0);
+        if (tune.extend > 0.0f && tune.sparkHoldX > -1e29f)
+            sparkles.sparkSize[0] = 1.0f, sparkles.sparkSize[1] = 0.06f, sparkles.sparkSize[2] = tune.sparkHoldX,
+            sparkles.sparkSize[3] = 6.0f;
+        else
+            sparkles.sparkSize[2] = 1e9f; // disabled: every sparkle keeps the firmware size
         sparkles.setParam("_Glare", q.glare, q.glareScale, q.glareP1, q.glareP2);
 
         // Fragment-only params not covered by a vertex uniform of the same name.
@@ -1764,6 +1868,9 @@ class Scene
     // WAVE_COMMON's sheetView(): sheetExtGa columns along the wave x SHEET_G across.
     std::vector<float> sheetExt;
     int                sheetExtGa = 0;
+    std::vector<float> sheetExtXcdf;        // per-column mean world x (strictly decreasing), to find the hold column
+    std::vector<float> sheetExtWcdf;        // per-column cumulative birth weight (natural fall-off, then flat hold)
+    float              sheetExtXmax = 0.0f; // free-end x where births stop (end of the held region)
 
     void extendSheet()
     {
@@ -1811,6 +1918,51 @@ class Scene
                 o[0]         = sheetPts[((size_t)ib * G + e) * 3] +
                                (sheetPts[((size_t)ib * G + e) * 3] - sheetPts[((size_t)ib * G + e2) * 3]) * t;
             }
+
+        // Mean world x per along-wave column (column 0 = free end +x, column Ga-1 = anchor -x), forced
+        // strictly decreasing so neighbour differences give each column's x-width.
+        sheetExtXcdf.resize(Ga);
+        for (int ia = 0; ia < Ga; ++ia)
+        {
+            double sum = 0.0;
+            for (int ib = 0; ib < G; ++ib)
+                sum += sheetExt[((size_t)ib * Ga + ia) * 3];
+            sheetExtXcdf[ia] = (float)(sum / G);
+        }
+        for (int ia = 1; ia < Ga; ++ia)
+            if (sheetExtXcdf[ia] >= sheetExtXcdf[ia - 1])
+                sheetExtXcdf[ia] = sheetExtXcdf[ia - 1] - 1e-4f;
+
+        // Per-column birth weight -> cumulative CDF (increasing in ia). The sparkle density should fall
+        // off naturally toward the free end up to the hold boundary, then HOLD that fallen-off density
+        // flat out to the free end, so a wide desktop keeps sparkles across the panel past the boundary.
+        // The hold boundary column hc is the one whose mean x first reaches sparkHoldX (the outer panel's
+        // inner edge, set by the wallpaper); without it, the base (PS3) sheet's free end, column E.
+        // Columns [0, hc-1] are held; [hc, Ga-1] are natural (uniform-parameter), giving the PS3 fall-off.
+        int hc = E;
+        if (tune.sparkHoldX > -1e29f)
+        {
+            hc = 0;
+            while (hc < Ga - 2 && sheetExtXcdf[hc] > tune.sparkHoldX)
+                ++hc;
+        }
+        sheetExtWcdf.resize(Ga);
+        float  dxHold = sheetExtXcdf[hc] - sheetExtXcdf[hc + 1]; // x-width at the hold boundary
+        double acc    = 0.0;
+        for (int ia = 0; ia < Ga; ++ia)
+        {
+            float w;
+            if (ia < hc) // free-end side of the boundary: hold the boundary's spatial density
+            {
+                float dx = (ia < Ga - 1) ? (sheetExtXcdf[ia] - sheetExtXcdf[ia + 1]) : dxHold;
+                w        = dxHold > 1e-6f ? dx / dxHold : 1.0f;
+            }
+            else // natural (uniform-parameter) fall-off, as the PS3
+                w = 1.0f;
+            acc += w;
+            sheetExtWcdf[ia] = (float)acc;
+        }
+        sheetExtXmax = sheetExtXcdf[0]; // births reach the free-end column (end of the held region)
     }
 
     std::vector<float> capParts; // PS3W_CAPPARTS replay: n x (pos xyzw, rot xyzw)
@@ -1942,6 +2094,10 @@ class Scene
     Cloth                  cloth;
     std::vector<Cloth::V4> clothOut;
     long                   clothSteps = 0;
+    // Monotonic twin of cloth.time (which wraps at 10): the continuous lattice clock used for the
+    // wave motion unless --loop-snap asks for the firmware's periodic reset. Double so it keeps
+    // sub-step precision over long wallpaper uptimes.
+    double latTime = 0.0;
 
     // Current frame state, set by update().
     LineParams     L;

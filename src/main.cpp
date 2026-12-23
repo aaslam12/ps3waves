@@ -106,8 +106,9 @@ static void usage()
               "  --dump-at S            the instant for --dump (default 20)\n"
               "\n"
               "Appearance:\n"
-              "  --colour original|daily|daily-flat|1-12   theme colour (window: original; wallpaper: daily)\n"
-              "  --colour-skip M,M,...|none   month palettes left out of daily (default: none)\n"
+              "  --colour original|daily|daily-gradient|daily-flat|1-12   theme colour (window: original;\n"
+              "                         wallpaper: daily)\n"
+              "  --colour-skip M,M,...|none   month palettes left out of daily and original (default: none)\n"
               "  --colour-blend 0..1|HH:MM    fixed blend toward the next palette instead of the clock\n"
               "  --sparkles 0|1         firmware particle sim (1) or old point approximation (0)\n"
               "  --msaa N / --ssaa N    anti-aliasing of the wave layer (msaa samples, ssaa supersample)\n"
@@ -123,6 +124,8 @@ static void usage()
               "  --lat-shift X          lattice-x shift of the whole sheet (default 0.048)\n"
               "  --add-off 0|1          add the FFD offset after the lattice (default 1)\n"
               "  --spark-emit 0|1       sparkles born on the wave sheet (default 1)\n"
+              "  --loop-snap 0|1        PS3's periodic lattice-time reset (wave snaps ~every 14 min);\n"
+              "                           default 0 = a continuous clock so the wallpaper never snaps\n"
               "  --bend-x 0|1           x along the wave from the lattice alone (default 1)\n"
               "  --shape 0|1            render-time cloth interpolation/shaping (default 1)\n"
               "  --shading 0|1          firmware line shading (default 1)\n"
@@ -281,10 +284,13 @@ int main(int argc, char **argv)
             tune.bootVelK = (float)std::atof(next());
         else if (a == "--colour" || a == "--color")
         {
-            setColour       = true;
-            std::string v   = next();
-            tune.colour     = v == "daily" || v == "daily-flat" ? -1 : v == "original" ? 0 : std::atoi(v.c_str());
-            tune.colourFlat = v == "daily-flat";
+            setColour           = true;
+            std::string v       = next();
+            tune.colour         = v == "daily" || v == "daily-gradient" || v == "daily-flat" ? -1
+                                  : v == "original"                                          ? 0
+                                                                                             : std::atoi(v.c_str());
+            tune.colourFlat     = v == "daily-flat";
+            tune.colourGradient = v == "daily-gradient";
         }
         else if (a == "--colour-blend" || a == "--color-blend")
         {
@@ -325,6 +331,8 @@ int main(int argc, char **argv)
             tune.extend = (float)std::atof(next());
         else if (a == "--spark-emit")
             tune.sparkEmit = std::atoi(next());
+        else if (a == "--loop-snap")
+            tune.loopSnap = std::atoi(next());
         else if (a == "--line1")
             tune.line1 = next();
         else if (a == "--config")
