@@ -39,6 +39,7 @@
 
 #include <cstdlib>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -63,6 +64,21 @@ struct AppConfig
     bool  setOwnRate = false;
     float fps        = 0.0f;
     bool  setFps     = false;
+
+    bool setBoot = false; // whether `boot` was given (the front-ends default it by mode)
+
+    // Keys given as command-line flags (flagKey names): load() leaves these alone, so the flag wins.
+    std::set<std::string> flagKeys;
+
+    // The config key of a command-line flag: no leading dashes, '-' as '_', British spelling.
+    static std::string flagKey(const std::string &flag)
+    {
+        std::string k = flag.substr(flag.find_first_not_of('-'));
+        for (char &c : k)
+            if (c == '-')
+                c = '_';
+        return k.compare(0, 5, "color") == 0 ? "colour" + k.substr(5) : k;
+    }
 
     bool setColour = false; // whether `colour` was given (wallpaper uses this to keep its daily default)
 
@@ -120,7 +136,7 @@ struct AppConfig
                 continue;
             std::string key = trim(line.substr(0, eq));
             std::string val = trim(line.substr(eq + 1));
-            if (key.empty() || val.empty())
+            if (key.empty() || val.empty() || flagKeys.count(flagKey(key)))
                 continue;
             apply(key, val, t);
         }
@@ -160,7 +176,7 @@ struct AppConfig
         else if (k == "early_sparkles")
             t.earlySparkles = i();
         else if (k == "boot")
-            t.boot = i();
+            t.boot = i(), setBoot = true;
         else if (k == "boot_vel")
             t.bootVelK = f();
         else if (k == "boot_hold")

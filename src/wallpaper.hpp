@@ -15,16 +15,18 @@
 #pragma once
 
 #include "scene.hpp"
+#include <set>
 #include <string>
 
 struct WallpaperConfig
 {
-    std::string qrcPath;
-    std::string configPath;           // empty = ~/.config/ps3waves/config
-    int         month = -1;           // <1 = live clock
-    int         day   = -1;           // <1 = live clock
-    float       hour  = -1.0f;        // <0 = live clock
-    int         msaa = -1, ssaa = -1; // command-line override of the config file / defaults (-1 = unset)
+    std::string           qrcPath;
+    std::string           configPath;           // empty = ~/.config/ps3waves/config
+    int                   month = -1;           // <1 = live clock
+    int                   day   = -1;           // <1 = live clock
+    float                 hour  = -1.0f;        // <0 = live clock
+    std::set<std::string> flagKeys;             // config keys given as flags: the file must not override them
+    int                   msaa = -1, ssaa = -1; // command-line override of the config file / defaults (-1 = unset)
     // Debug: render every output once at t = dumpAt, write <dumpDir>/<output>.ppm and exit.
     std::string dumpDir;
     // true: all monitors draw the same instant (lock step, at the slowest refresh rate);

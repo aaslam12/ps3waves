@@ -239,9 +239,8 @@ bool writePPM(const std::string &path, int w, int h)
 // ---- config: read at start, and again whenever the file changes ----
 // Both the layout keys (LayoutConfig) and the appearance/start-up/pacing keys (AppConfig) are read
 // from the one file. The scene's Tuning starts from app->baseTune, the values main.cpp settled from
-// the defaults and the command-line flags; the file's keys then layer on top, so a live edit shows
-// up without losing the flags the user passed that the file does not mention. Command-line
-// --msaa/--ssaa still win outright over the file.
+// the defaults and the command-line flags; the file's keys then layer on top, except those
+// given as flags (cliCfg.flagKeys), so a live edit shows up and the flags still win.
 void loadConfig(App *app, bool announce)
 {
     app->layoutCfg = LayoutConfig();
@@ -255,6 +254,7 @@ void loadConfig(App *app, bool announce)
     Tuning &t = app->scene->tune;
     t         = app->baseTune;
     AppConfig ac;
+    ac.flagKeys = app->cliCfg.flagKeys;
     if (!app->cfgPath.empty())
         ac.load(app->cfgPath, t); // applies the appearance/start-up keys present in the file
 

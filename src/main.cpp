@@ -171,6 +171,8 @@ int main(int argc, char **argv)
     float       shotAt     = 10.0f;
     int         winW = 1280, winH = 720;
     Tuning      tune;
+    bool        fileBoot = false;   // window mode: the config file gave `boot`
+    std::set<std::string> flagKeys; // flags given, by config key name
 
     // Config file, applied before the command-line flags so a flag always wins. --config FILE picks
     // the file; otherwise ~/.config/ps3waves/config. The wallpaper backend re-reads it while running;
@@ -202,6 +204,8 @@ int main(int argc, char **argv)
                 day = ac.day, setDay = true;
             if (ac.setHour)
                 hour = ac.hour, setHour = true;
+            if (ac.setBoot && !isWallpaper)
+                fileBoot = true;
             if (ac.setColour && !isWallpaper)
                 setColour = true; // the wallpaper applies the file's colour itself
             // fps and own_rate are wallpaper-only: the wallpaper backend reads them from the file
@@ -213,8 +217,10 @@ int main(int argc, char **argv)
 
     for (int i = 1; i < argc; ++i)
     {
-        std::string a    = argv[i];
-        auto        next = [&]() -> const char *
+        std::string a = argv[i];
+        if (a.compare(0, 2, "--") == 0 && a.size() > 2)
+            flagKeys.insert(AppConfig::flagKey(a));
+        auto next = [&]() -> const char *
         {
             if (i + 1 >= argc)
             {
@@ -360,7 +366,7 @@ int main(int argc, char **argv)
     bool liveHour = hour < 0.0f;
 
     // The cold-boot intro plays by default in the window and as a wallpaper; screenshots skip it unless asked.
-    if (!setBoot)
+    if (!setBoot && (shotPath || !dumpDir.empty() || !fileBoot))
         tune.boot = (shotPath || !dumpDir.empty()) ? 0 : 1; // single-frame renders skip it (it starts with no sparkles)
 
     // Wallpaper mode: hand off to the Wayland layer-shell backend, which owns context creation and
@@ -375,7 +381,8 @@ int main(int argc, char **argv)
         Scene scene;
         scene.tune = tune;
         WallpaperConfig wc;
-        wc.qrcPath = qrcPath;
+        wc.qrcPath  = qrcPath;
+        wc.flagKeys = flagKeys;
         // Only override the live clock for flags the user actually passed; otherwise follow real time.
         if (setMonth)
             wc.month = month;
