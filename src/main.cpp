@@ -152,8 +152,25 @@ static void usage()
               "Keys (window): Left/Right change month, Up/Down change hour, F fullscreen, Esc quit.");
 }
 
+// Work around a memory leak in NVIDIA's OpenGL driver (seen on 620.85.02). libnvidia-eglcore keeps a start and end
+// time for every batch of GPU work in a list that it never empties: about 17 MB per hour for the wallpaper, 1 GB in
+// three days. Any OpenGL program is affected, and only ending the process frees the memory. __GL_4718a5=0 stops the
+// driver from keeping the list. NVIDIA does not document the variable; it was found by users, see
+// https://github.com/ushineko/hayami/issues/452. The picture is the same with it.
+//
+// Only set where NVIDIA's own kernel driver is loaded. AMD, Intel and nouveau do not have this file or the leak.
+// A value the user has set is kept, so __GL_4718a5=1 gives the driver's default back.
+// Must run before the first EGL or GLFW call, because the driver reads its variables when it loads.
+static void stopNvidiaLeak()
+{
+    if (access("/proc/driver/nvidia/version", F_OK) == 0)
+        setenv("__GL_4718a5", "0", 0);
+}
+
 int main(int argc, char **argv)
 {
+    stopNvidiaLeak();
+
     std::string qrcPath;
     bool        setQrc = false;
     int         month = -1, day = -1;
